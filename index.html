@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>FHIR Patient Input & Retrieve</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,'Noto Sans TC',sans-serif;margin:18px;background:#f7f9fc;color:#111}
+    .card{background:#fff;border-radius:12px;padding:18px;box-shadow:0 6px 18px rgba(21,32,63,0.06);max-width:900px;margin:12px auto}
+    h1{font-size:20px;margin:0 0 12px}
+    label{display:block;margin:8px 0 4px;font-weight:600}
+    input[type=text], input[type=date], select, textarea{width:100%;padding:8px;border:1px solid #e3e8ef;border-radius:8px}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    .actions{display:flex;gap:8px;margin-top:12px}
+    button{padding:10px 14px;border-radius:10px;border:0;background:#2563eb;color:#fff;cursor:pointer}
+    button.secondary{background:#6b7280}
+    pre{background:#0b1220;color:#e6eef8;padding:12px;border-radius:8px;overflow:auto;max-height:360px}
+    .small{font-size:13px;color:#374151}
+    footer{font-size:13px;color:#6b7280;margin-top:12px}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>FHIR Patient - 輸入與查詢介面</h1>
+    <p class="small">此範例會產生一個 FHIR Patient JSON，並嘗試將它上傳到 FHIR 伺服器（預設使用 HAPI 公開伺服器）。</p>
+
+    <form id="patientForm" onsubmit="return false;">
+      <div class="row">
+        <div>
+          <label>姓氏 (family)</label>
+          <input id="family" type="text" placeholder="例如: Wang" required />
+        </div>
+        <div>
+          <label>名字 (given)</label>
+          <input id="given" type="text" placeholder="例如: Xiao Ming" required />
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label>性別</label>
+          <select id="gender">
+            <option value="male">male</option>
+            <option value="female">female</option>
+            <option value="other">other</option>
+            <option value="unknown">unknown</option>
+          </select>
+        </div>
+        <div>
+          <label>生日</label>
+          <input id="birthDate" type="date" />
+        </div>
+      </div>
+
+      <label>電話 (phone)</label>
+      <input id="phone" type="text" placeholder="0912-345678 (可留空)" />
+
+      <div class="actions">
+        <button id="createBtn">建立並上傳 (Create)</button>
+        <button id="clearBtn" class="secondary" type="button">清除表單</button>
+      </div>
+    </form>
+
+    <hr style="margin:16px 0">
+
+    <div>
+      <label>用 ID 查詢 Patient（GET）</label>
+      <div style="display:flex;gap:8px">
+        <input id="queryId" type="text" placeholder="貼入 Patient ID（例如：123456）" />
+        <button id="getBtn" class="secondary">查詢 (Get)</button>
+      </div>
+      <p class="small">注意：若使用公開伺服器，可能會遇到 CORS 限制或伺服器政策。請參閱下方說明。</p>
+    </div>
+
+    <hr style="margin:16px 0">
+
+    <div>
+      <label>FHIR Server (可修改)</label>
+      <input id="baseUrl" type="text" value="https://hapi.fhir.org/baseR4" />
+      <p class="small">若要使用本機或自架伺服器，修改上方 URL（請包含 /baseR4）。</p>
+    </div>
+
+    <hr style="margin:16px 0">
+
+    <div>
+      <label>回應 / 產生的 FHIR JSON</label>
+      <pre id="output">輸出會顯示在這裡。</pre>
+    </div>
+
+    <footer>
+      若遇到 CORS 問題：可用本機 proxy，或把檔案放到本機靜態伺服器（例如：在檔案目錄執行 <code>python -m http.server 8000</code>），或在後端（Java / Node）做中繼。
+    </footer>
+  </div>
+
+  <script>
+    const createBtn = document.getElementById('createBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const getBtn = document.getElementById('getBtn');
+    const output = document.getElementById('output');
+
+    function show(obj){
+      if(typeof obj === 'string') output.textContent = obj;
+      else output.textContent = JSON.stringify(obj, null, 2);
+    }
+
+    function buildPatient(){
+      const family = document.getElementById('family').value.trim();
+      const given = document.getElementById('given').value.trim();
+      const gender = document.getElementById('gender').value;
+      const birthDate = document.getElementById('birthDate').value;
+      const phone = document.getElementById('phone').value.trim();
+
+      if(!family || !given){
+        alert('請填寫姓與名');
+        throw new Error('Missing name');
+      }
+
+      const patient = {
+        resourceType: 'Patient',
+        name: [{ family: family, given: [given] }],
+        gender: gender
+      };
+      if(birthDate) patient.birthDate = birthDate;
+      if(phone) patient.telecom = [{ system: 'phone', value: phone }];
+
+      return patient;
+    }
+
+    async function createPatient(){
+      try{
+        const baseUrl = document.getElementById('baseUrl').value.trim();
+        const patient = buildPatient();
+        show({ action: 'creating', patient });
+
+        const resp = await fetch(baseUrl + '/Patient', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/fhir+json' },
+          body: JSON.stringify(patient)
+        });
+
+        const text = await resp.text();
+        let data;
+        try{ data = JSON.parse(text); } catch(e){ data = text; }
+
+        if(resp.ok){
+          // HAPI sometimes returns an OperationOutcome or the created resource
+          // The 'id' may be in the returned JSON or in the Location header.
+          const location = resp.headers.get('location') || resp.headers.get('Location');
+          const id = (data && data.id) ? data.id : (location ? location.split('/').pop() : null);
+          show({ status: resp.status, id: id, response: data, location });
+        } else {
+          show({ status: resp.status, response: data });
+          alert('上傳失敗，檢視輸出');
+        }
+      } catch(err){
+        show('錯誤：' + (err.message || err));
+        console.error(err);
+      }
+    }
+
+    async function getPatient(){
+      try{
+        const baseUrl = document.getElementById('baseUrl').value.trim();
+        const id = document.getElementById('queryId').value.trim();
+        if(!id){ alert('請填入 Patient ID'); return; }
+        show({ action: 'getting', id });
+
+        const resp = await fetch(baseUrl + '/Patient/' + encodeURIComponent(id));
+        const data = await resp.json();
+        if(resp.ok) show({ status: resp.status, resource: data });
+        else show({ status: resp.status, response: data });
+      } catch(err){
+        show('錯誤：' + (err.message || err));
+        console.error(err);
+      }
+    }
+
+    createBtn.addEventListener('click', createPatient);
+    getBtn.addEventListener('click', getPatient);
+    clearBtn.addEventListener('click', ()=>{
+      document.getElementById('patientForm').reset();
+      output.textContent = '輸出會顯示在這裡。';
+    });
+  </script>
+</body>
+</html>
